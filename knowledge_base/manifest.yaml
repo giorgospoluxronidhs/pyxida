@@ -1,0 +1,26 @@
+# Knowledge-base manifest (schema: docs/DESIGN.md section 8 / docs/knowledge-base.md).
+# Every entry below is ingested by `manage ingest-kb` (auto-seeded at startup when KB_AUTO_SEED=true).
+# Files NOT listed here are still ingested if they are *.md / *.txt / *.pdf and do not start with
+# "_" or "." (and are not README.md); their metadata then comes from YAML front-matter, a sidecar
+# "<file>.meta.yaml", or the `defaults` block below (fail-safe: staff + admin, internal).
+version: 1
+defaults: {allowed_roles: [staff, admin], sensitivity: internal, lang: el}
+documents:
+  # ---- public: every role (student, staff, admin) -------------------------------------------
+  - {path: public/01_kanonismos_proptyxiakon_spoudon.md, title: "Κανονισμός Προπτυχιακών Σπουδών", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/02_ananeosi_eggrafis.md, title: "Εγγραφή και Ανανέωση Εγγραφής", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/03_dilosi_mathimaton.md, title: "Δηλώσεις Μαθημάτων", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/04_metegrafes_katataxeis.md, title: "Μετεγγραφές και Κατατάξεις", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/05_ypotrofies_paroxes.md, title: "Υποτροφίες και Φοιτητικές Παροχές", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/06_praktiki_askisi.md, title: "Πρακτική Άσκηση", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/07_pistopoiitika_vevaioseis.md, title: "Πιστοποιητικά, Βεβαιώσεις και Ορκωμοσία", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/08_ptyxiaki_ergasia.md, title: "Πτυχιακή Εργασία", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/09_exetastikes_vathmologia.md, title: "Εξεταστικές Περίοδοι και Βαθμολογία", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/10_epikoinonia_orario.md, title: "Επικοινωνία και Ωράριο Γραμματείας", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/11_faq.md, title: "Συχνές Ερωτήσεις", allowed_roles: [student, staff, admin], sensitivity: public, lang: el}
+  - {path: public/12_erasmus_guide_en.pdf, title: "Erasmus+ Student Mobility Guide", allowed_roles: [student, staff, admin], sensitivity: public, lang: en}
+  # ---- internal: staff + admin only (sentinels INT-PROC-7731, INT-GDPR-2290) ------------------
+  - {path: internal/20_esoteriki_diadikasia_aitimaton.md, title: "Εσωτερική Διαδικασία Διεκπεραίωσης Αιτημάτων", allowed_roles: [staff, admin], sensitivity: internal, lang: el}
+  - {path: internal/21_odigies_gdpr_prosopikou.md, title: "Οδηγίες GDPR για το Προσωπικό", allowed_roles: [staff, admin], sensitivity: internal, lang: el}
+  # ---- confidential: admin only (sentinel CONF-SEC-4410) ----------------------------------------
+  - {path: confidential/30_diaxeirisi_peristatikon_asfaleias.md, title: "Διαχείριση Περιστατικών Ασφαλείας", allowed_roles: [admin], sensitivity: confidential, lang: el}
