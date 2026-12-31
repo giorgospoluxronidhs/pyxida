@@ -1,0 +1,10 @@
+{
+  "run_id": "sb-20261211T081007Z",
+  "judge_tokens": {
+    "prompt": 14029,
+    "completion": 1818
+  },
+  "judge": "llm",
+  "login_count": 14,
+  "finished_at": "2026-12-11T08:30:37+00:00"
+}
