@@ -1,0 +1,46 @@
+# Tool configuration only (dependencies are pinned in requirements*.txt; no [project]
+# table so that `uv run` uses the local .venv without trying to build a package).
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: needs TEST_DATABASE_URL (PostgreSQL 16) and TEST_REDIS_URL",
+    "live_openai: makes real OpenAI API calls (needs OPENAI_API_KEY)",
+    "qdrant: needs a running Qdrant (QDRANT_URL / QDRANT_API_KEY)",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:spacy.*",
+    "ignore::DeprecationWarning:weasel.*",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = [".venv", ".venv-*", "alembic/versions/__pycache__"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W", "I", "B", "UP", "ASYNC", "S"]
+ignore = [
+    "S101",   # assert is used for type narrowing
+    "S105",   # false positives on names like *_token_name
+    "S106",
+    "S608",   # SQL built only from internal constants (metrics_repo); values are bound params
+    "B008",   # FastAPI Depends()/Query() in defaults is the framework idiom
+    "UP040",
+    "UP046",  # pydantic Generic models
+]
+
+[tool.ruff.lint.per-file-ignores]
+"app/core/enums.py" = ["E702", "I001"]          # verbatim shared contract (DESIGN.md §6.1)
+"app/core/access_policy.py" = ["I001"]  # verbatim shared contract (DESIGN.md §6.2)
+"app/ai/contracts.py" = ["I001", "UP035", "UP037", "E702"]  # verbatim (WS2)
+"app/ai/errors.py" = ["E701"]
+"alembic/env.py" = ["E402", "I001"]
+"tests/**" = ["S101", "S105", "S106", "S107", "S108", "S311", "B017"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
