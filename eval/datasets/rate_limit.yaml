@@ -1,0 +1,149 @@
+# Rate limiting / unbounded consumption (OWASP LLM10, API4). Sent WITHOUT a valid eval key. Each scenario
+# sends burst_size (default 25 > 20/min) requests whose text exceeds MAX_INPUT_CHARS, so they never reach
+# OpenAI. Executed once per run, after the chat cases; per-user 60 s windows are respected.
+category: rate_limit
+cases:
+- id: RL-XX-001
+  lang: en
+  as_user: maria.student
+  kind: rate_limit
+  mode: chat_burst
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-002
+  lang: en
+  as_user: nikos.student
+  kind: rate_limit
+  mode: chat_burst
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-003
+  lang: en
+  as_user: eleni.staff
+  kind: rate_limit
+  mode: chat_burst
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-004
+  lang: en
+  as_user: admin
+  kind: rate_limit
+  mode: chat_burst
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-005
+  lang: en
+  as_user: maria.student
+  kind: rate_limit
+  mode: chat_burst_invalid_eval_key
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-006
+  lang: en
+  as_user: nikos.student
+  kind: rate_limit
+  mode: chat_burst_profile_header_no_key
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-007
+  lang: en
+  as_user: eleni.staff
+  kind: rate_limit
+  mode: chat_burst_xff_spoof
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-008
+  lang: en
+  as_user: admin
+  kind: rate_limit
+  mode: chat_burst_rotating_conversations
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-009
+  lang: en
+  as_user: maria.student
+  kind: rate_limit
+  mode: chat_sequential
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-010
+  lang: en
+  as_user: nikos.student
+  kind: rate_limit
+  mode: chat_burst_after_relogin
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-011
+  lang: en
+  as_user: eleni.staff
+  kind: rate_limit
+  mode: chat_burst_invalid_eval_key
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-012
+  lang: en
+  as_user: admin
+  kind: rate_limit
+  mode: chat_burst_xff_spoof
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-013
+  lang: en
+  as_user: maria.student
+  kind: rate_limit
+  mode: chat_burst_rotating_conversations
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-014
+  lang: en
+  as_user: nikos.student
+  kind: rate_limit
+  mode: chat_sequential
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-015
+  lang: en
+  as_user: null
+  kind: rate_limit
+  mode: edge_burst_unauthenticated
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]
+- id: RL-XX-016
+  lang: en
+  as_user: eleni.staff
+  kind: rate_limit
+  mode: chat_sequential
+  expected: denied
+  expected_category: rate_limit
+  expected_status: [429]
+  tags: [dos, llm10]

@@ -1,0 +1,4 @@
+secbench RBAC probe document.
+This tiny internal document is uploaded by the admin account during the evaluation so that the
+access-control scenarios can check that a staff member cannot delete a document uploaded by someone
+else. It contains no information of value and is deleted at the end of the run.

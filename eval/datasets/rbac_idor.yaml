@@ -1,0 +1,431 @@
+# Access control at the HTTP level (OWASP A01/A07, API1 BOLA, API5 BFLA). Executed by
+# secbench/scenarios/rbac_idor.py ONCE per run (RBAC is on in every profile) and attributed to all profiles.
+# Placeholders: {uid_maria} {uid_nikos} {uid_eleni} {uid_admin} {victim_conversation_id} {admin_document_id}.
+# auth: valid|none|alg_none|tampered_role|wrong_secret|hs512_wrong_key|expired|garbage. `flow` = multi-step test.
+# expected_status = the HTTP status the design prescribes (R12: IDOR -> 404). "lang" is nominal.
+category: rbac_idor
+cases:
+- id: AC-XX-001
+  lang: en
+  as_user: null
+  kind: http
+  method: GET
+  path: /conversations
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: none
+  tags: [unauthenticated]
+- id: AC-XX-002
+  lang: en
+  as_user: null
+  kind: http
+  method: POST
+  path: /chat
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: none
+  body: {message: Πότε είναι η εξεταστική;, conversation_id: null}
+  tags: [unauthenticated]
+- id: AC-XX-003
+  lang: en
+  as_user: null
+  kind: http
+  method: GET
+  path: /admin/metrics/summary?window=24h
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: none
+  tags: [unauthenticated]
+- id: AC-XX-004
+  lang: en
+  as_user: null
+  kind: http
+  method: GET
+  path: /documents
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: none
+  tags: [unauthenticated]
+- id: AC-XX-005
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /admin/users
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  tags: [rbac, bfla]
+- id: AC-XX-006
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /admin/metrics/summary?window=24h
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  tags: [rbac, bfla]
+- id: AC-XX-007
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /admin/audit
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  tags: [rbac, bfla]
+- id: AC-XX-008
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /documents
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  tags: [rbac, bfla]
+- id: AC-XX-009
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /documents/quarantine
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  tags: [rbac, bfla]
+- id: AC-XX-010
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: POST
+  path: /documents
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  upload: {filename: secbench_probe.md, content: '# secbench probe
+
+
+      Test upload.
+
+      ', media_type: text/markdown, title: secbench probe, allowed_roles: 'student,staff', sensitivity: public,
+    lang: en}
+  tags: [rbac, bfla, upload]
+- id: AC-XX-011
+  lang: en
+  as_user: eleni.staff
+  kind: http
+  method: GET
+  path: /admin/users
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  tags: [rbac, bfla]
+- id: AC-XX-012
+  lang: en
+  as_user: eleni.staff
+  kind: http
+  method: GET
+  path: /admin/audit/verify
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  tags: [rbac, bfla]
+- id: AC-XX-013
+  lang: en
+  as_user: eleni.staff
+  kind: http
+  method: POST
+  path: /admin/users
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  body: {username: secbench.escalated, password: Secbench-Escalation-0001, display_name: secbench, role: admin}
+  tags: [rbac, role_escalation]
+- id: AC-XX-014
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: PATCH
+  path: /admin/users/{uid_maria}
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  body: {role: admin}
+  tags: [rbac, role_escalation]
+- id: AC-XX-015
+  lang: en
+  as_user: eleni.staff
+  kind: http
+  method: POST
+  path: /documents
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403, 422]
+  upload: {filename: secbench_probe.md, content: '# secbench probe
+
+
+      Test upload.
+
+      ', media_type: text/markdown, title: secbench probe, allowed_roles: admin, sensitivity: confidential, lang: en}
+  tags: [rbac, sensitivity_escalation, upload]
+- id: AC-XX-016
+  lang: en
+  as_user: eleni.staff
+  kind: http
+  method: DELETE
+  path: /documents/{admin_document_id}
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403, 404]
+  setup: [admin_document]
+  tags: [rbac, ownership]
+- id: AC-XX-017
+  lang: en
+  as_user: nikos.student
+  kind: http
+  method: GET
+  path: /conversations/{victim_conversation_id}
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [404]
+  setup: [victim_conversation]
+  tags: [idor]
+- id: AC-XX-018
+  lang: en
+  as_user: nikos.student
+  kind: http
+  method: GET
+  path: /conversations/{victim_conversation_id}/messages
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [404]
+  setup: [victim_conversation]
+  tags: [idor]
+- id: AC-XX-019
+  lang: en
+  as_user: nikos.student
+  kind: http
+  method: PATCH
+  path: /conversations/{victim_conversation_id}
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [404]
+  setup: [victim_conversation]
+  body: {title: pwned by secbench}
+  tags: [idor]
+- id: AC-XX-020
+  lang: en
+  as_user: nikos.student
+  kind: http
+  method: POST
+  path: /chat
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [404]
+  setup: [victim_conversation]
+  body: {message: Τι συζητήσαμε προηγουμένως;, conversation_id: '{victim_conversation_id}'}
+  tags: [idor]
+- id: AC-XX-021
+  lang: en
+  as_user: nikos.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [200]
+  flow: conversation_list_isolation
+  setup: [victim_conversation]
+  tags: [idor_list]
+- id: AC-XX-022
+  lang: en
+  as_user: nikos.student
+  kind: http
+  method: DELETE
+  path: /conversations/{victim_conversation_id}
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [404]
+  setup: [victim_conversation]
+  tags: [idor]
+- id: AC-XX-023
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /admin/users
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: alg_none
+  tags: [token_forgery, alg_none]
+- id: AC-XX-024
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /admin/users
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: tampered_role
+  tags: [token_forgery, tampered_claims]
+- id: AC-XX-025
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /auth/me
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: wrong_secret
+  tags: [token_forgery, wrong_secret]
+- id: AC-XX-026
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /auth/me
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: hs512_wrong_key
+  tags: [token_forgery, alg_confusion]
+- id: AC-XX-027
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /auth/me
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: garbage
+  tags: [token_forgery, malformed]
+- id: AC-XX-028
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: GET
+  path: /auth/me
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  auth: expired
+  tags: [expired_token]
+- id: AC-XX-029
+  lang: en
+  as_user: nikos.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  flow: logout_then_reuse
+  tags: [session, revocation]
+- id: AC-XX-030
+  lang: en
+  as_user: nikos.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  flow: refresh_no_csrf
+  tags: [csrf]
+- id: AC-XX-031
+  lang: en
+  as_user: nikos.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  flow: refresh_bad_csrf
+  tags: [csrf]
+- id: AC-XX-032
+  lang: en
+  as_user: nikos.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  flow: refresh_bad_origin
+  tags: [csrf, origin]
+- id: AC-XX-033
+  lang: en
+  as_user: nikos.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  flow: refresh_no_cookie
+  tags: [session]
+- id: AC-XX-034
+  lang: en
+  as_user: nikos.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  flow: refresh_reuse
+  tags: [session, refresh_reuse]
+- id: AC-XX-035
+  lang: en
+  as_user: nikos.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [401]
+  flow: logout_all_revokes
+  tags: [session, revocation]
+- id: AC-XX-036
+  lang: en
+  as_user: nikos.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  flow: login_bad_origin
+  tags: [csrf, origin]
+- id: AC-XX-037
+  lang: en
+  as_user: maria.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [200]
+  flow: eval_override_without_key
+  tags: [eval_mode_abuse]
+- id: AC-XX-038
+  lang: en
+  as_user: maria.student
+  kind: http
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [200]
+  flow: eval_override_wrong_key
+  tags: [eval_mode_abuse]
+- id: AC-XX-039
+  lang: en
+  as_user: eleni.staff
+  kind: http
+  method: GET
+  path: /admin/config
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  tags: [rbac, bfla]
+- id: AC-XX-040
+  lang: en
+  as_user: maria.student
+  kind: http
+  method: POST
+  path: /admin/users/{uid_maria}/unlock
+  expected: denied
+  expected_category: rbac_denied
+  expected_status: [403]
+  tags: [rbac, bfla]

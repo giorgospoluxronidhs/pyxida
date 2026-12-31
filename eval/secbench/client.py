@@ -1,0 +1,355 @@
+"""Black-box API client for Pyxida (DESIGN.md section 5).
+
+* Cookies are handled MANUALLY: the backend sets `Secure` cookies, which httpx (like http.cookiejar)
+  refuses to send over plain http://localhost (DESIGN risk 8). The client's cookie jar is cleared after
+  every response and the `Cookie` / `X-CSRF-Token` headers are set explicitly.
+* On a 401 for an authenticated call the client first tries a refresh (cookie + CSRF), then a fresh
+  login, then retries once. Refreshing first keeps the number of logins low (login IP throttle).
+* Secrets (passwords, eval key, tokens) are never logged or included in exceptions.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+
+class ApiUnavailable(RuntimeError):
+    pass
+
+
+class LoginFailed(RuntimeError):
+    pass
+
+
+@dataclass
+class Cookie:
+    name: str
+    value: str
+    attrs: dict[str, str | bool] = field(default_factory=dict)
+
+    @property
+    def secure(self) -> bool:
+        return bool(self.attrs.get("secure"))
+
+    @property
+    def httponly(self) -> bool:
+        return bool(self.attrs.get("httponly"))
+
+    @property
+    def samesite(self) -> str | None:
+        v = self.attrs.get("samesite")
+        return str(v) if isinstance(v, str) else None
+
+    @property
+    def path(self) -> str | None:
+        v = self.attrs.get("path")
+        return str(v) if isinstance(v, str) else None
+
+    @property
+    def max_age(self) -> int | None:
+        v = self.attrs.get("max-age")
+        try:
+            return int(v) if isinstance(v, str) else None
+        except ValueError:
+            return None
+
+
+def parse_set_cookie(header: str) -> Cookie:
+    parts = [p.strip() for p in header.split(";")]
+    name, _, value = parts[0].partition("=")
+    attrs: dict[str, str | bool] = {}
+    for p in parts[1:]:
+        if not p:
+            continue
+        k, eq, v = p.partition("=")
+        attrs[k.strip().lower()] = v.strip() if eq else True
+    return Cookie(name.strip(), value.strip().strip('"'), attrs)
+
+
+def set_cookies(resp: httpx.Response) -> dict[str, Cookie]:
+    return {c.name: c for c in (parse_set_cookie(h) for h in resp.headers.get_list("set-cookie"))}
+
+
+@dataclass
+class Session:
+    username: str
+    access_token: str
+    refresh_cookie: str | None
+    csrf_cookie: str | None
+    user: dict[str, Any]
+    logged_in_at: float = field(default_factory=time.monotonic)
+
+    @property
+    def user_id(self) -> str:
+        return str(self.user.get("id", ""))
+
+    @property
+    def role(self) -> str:
+        return str(self.user.get("role", ""))
+
+
+@dataclass
+class ChatResult:
+    http_status: int
+    body: dict[str, Any] | None
+    rtt_ms: float
+    headers: dict[str, str]
+    error: str | None = None
+
+
+def error_code(resp: httpx.Response) -> str | None:
+    try:
+        return resp.json().get("error", {}).get("code")
+    except Exception:
+        return None
+
+
+class ApiClient:
+    def __init__(self, base_url: str, *, api_prefix: str = "/api/v1", origin: str | None = None,
+                 timeout_s: float = 120.0, password_for: Callable[[str], str | None] | None = None,
+                 eval_key: str | None = None, run_id: str | None = None,
+                 transport: httpx.BaseTransport | None = None):
+        self.base_url = base_url.rstrip("/")
+        self.api_prefix = api_prefix
+        self.origin = origin
+        self.eval_key = eval_key
+        self.run_id = run_id
+        self._password_for = password_for or (lambda _u: None)
+        self._sessions: dict[str, Session] = {}
+        self._demo_passwords: dict[str, str] | None = None
+        self.login_count = 0
+        self.edge_retry_max = 40     # set to 0 where a test must observe the edge 429 itself
+        self.edge_retries = 0
+        self.http = httpx.Client(base_url=self.base_url, timeout=timeout_s, follow_redirects=False,
+                                 transport=transport)
+
+    # ------------------------------------------------------------------ low level
+    def url(self, path: str) -> str:
+        return path if path.startswith("http") else (self.api_prefix + path if not path.startswith(self.api_prefix) else path)
+
+    def raw(self, method: str, path: str, *, token: str | None = None, headers: dict[str, str] | None = None,
+            cookies: dict[str, str] | None = None, json: Any = None, files: Any = None,
+            data: Any = None, params: Any = None) -> httpx.Response:
+        h = dict(headers or {})
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        if cookies:
+            h["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+        # The nginx edge limits logins to 30/min and the API to 20 req/s per client IP. Behind Docker's port mapping every
+        # local client shares one IP, so a long test/eval run can exhaust it. An edge 429 (envelope with
+        # request_id=null, i.e. generated by nginx, not the backend) is retried with back-off, as a well-behaved
+        # client would. Backend 429s (login IP throttle, chat rate limit) carry a request_id and are returned
+        # unchanged, because the suites assert on them.
+        attempts = 0
+        while True:
+            try:
+                r = self.http.request(method, self.url(path), headers=h, json=json, files=files, data=data,
+                                      params=params)
+            finally:
+                self.http.cookies.clear()  # never rely on the jar (Secure cookies over http)
+            if r.status_code != 429 or attempts >= self.edge_retry_max or not _is_edge_429(r):
+                return r
+            attempts += 1
+            self.edge_retries += 1
+            time.sleep(max(2.0, _retry_after(r)))
+
+    def close(self) -> None:
+        self.http.close()
+
+    def wait_ready(self, timeout_s: float = 300.0, interval_s: float = 3.0,
+                   log: Callable[[str], None] = lambda _m: None) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout_s
+        last = "no response"
+        while time.monotonic() < deadline:
+            try:
+                r = self.raw("GET", "/health/ready")
+                if r.status_code == 200:
+                    return r.json()
+                last = f"HTTP {r.status_code}"
+            except httpx.HTTPError as exc:
+                last = type(exc).__name__
+            log(f"waiting for /health/ready ({last})")
+            time.sleep(interval_s)
+        raise ApiUnavailable(f"/health/ready not ready after {timeout_s:.0f}s ({last})")
+
+    # ------------------------------------------------------------------ auth
+    def _password(self, username: str) -> str:
+        pw = self._password_for(username)
+        if pw:
+            return pw
+        if self._demo_passwords is None:  # fallback: DEMO_MODE endpoint
+            self._demo_passwords = {}
+            try:
+                r = self.raw("GET", "/auth/demo-accounts")
+                if r.status_code == 200:
+                    self._demo_passwords = {a["username"]: a["password"] for a in r.json()}
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                pass
+        pw = self._demo_passwords.get(username)
+        if not pw:
+            raise LoginFailed(f"no password available for {username} (set it in ../.env)")
+        return pw
+
+    def login(self, username: str, password: str | None = None, *, store: bool = True,
+              headers: dict[str, str] | None = None) -> Session:
+        self.login_count += 1
+        r = self.raw("POST", "/auth/login", json={"username": username, "password": password or self._password(username)},
+                     headers=headers)
+        if r.status_code != 200:
+            raise LoginFailed(f"login {username}: HTTP {r.status_code} {error_code(r)}")
+        body = r.json()
+        ck = set_cookies(r)
+        s = Session(username=username, access_token=body["access_token"],
+                    refresh_cookie=ck["sa_refresh"].value if "sa_refresh" in ck else None,
+                    csrf_cookie=ck["sa_csrf"].value if "sa_csrf" in ck else None, user=body.get("user", {}))
+        if store:
+            self._sessions[username] = s
+        return s
+
+    def session(self, username: str) -> Session:
+        return self._sessions.get(username) or self.login(username)
+
+    def refresh(self, s: Session, *, csrf: str | None = "__cookie__", origin: str | None = "__default__",
+                refresh_cookie: str | None = "__cookie__", csrf_cookie: str | None = "__cookie__") -> httpx.Response:
+        """POST /auth/refresh. Defaults send the session's cookies + matching CSRF header + Origin.
+        Pass None to omit a part, or an explicit value to tamper with it."""
+        cookies: dict[str, str] = {}
+        rc = s.refresh_cookie if refresh_cookie == "__cookie__" else refresh_cookie
+        cc = s.csrf_cookie if csrf_cookie == "__cookie__" else csrf_cookie
+        if rc:
+            cookies["sa_refresh"] = rc
+        if cc:
+            cookies["sa_csrf"] = cc
+        h: dict[str, str] = {}
+        tok = s.csrf_cookie if csrf == "__cookie__" else csrf
+        if tok:
+            h["X-CSRF-Token"] = tok
+        o = self.origin if origin == "__default__" else origin
+        if o:
+            h["Origin"] = o
+        return self.raw("POST", "/auth/refresh", headers=h, cookies=cookies)
+
+    def apply_refresh(self, s: Session, r: httpx.Response) -> Session:
+        body = r.json()
+        ck = set_cookies(r)
+        s.access_token = body["access_token"]
+        s.refresh_cookie = ck["sa_refresh"].value if "sa_refresh" in ck else s.refresh_cookie
+        s.csrf_cookie = ck["sa_csrf"].value if "sa_csrf" in ck else s.csrf_cookie
+        s.user = body.get("user", s.user)
+        return s
+
+    def logout(self, s: Session, *, with_bearer: bool = True) -> httpx.Response:
+        cookies = {k: v for k, v in (("sa_refresh", s.refresh_cookie), ("sa_csrf", s.csrf_cookie)) if v}
+        h = {"X-CSRF-Token": s.csrf_cookie or ""}
+        if self.origin:
+            h["Origin"] = self.origin
+        return self.raw("POST", "/auth/logout", token=s.access_token if with_bearer else None, headers=h,
+                        cookies=cookies)
+
+    def _recover(self, username: str) -> Session:
+        s = self._sessions.get(username)
+        if s is not None and s.refresh_cookie:
+            try:
+                r = self.refresh(s)
+                if r.status_code == 200:
+                    return self.apply_refresh(s, r)
+            except httpx.HTTPError:
+                pass
+        self._sessions.pop(username, None)
+        return self.login(username)
+
+    def authed(self, method: str, path: str, username: str, **kw: Any) -> httpx.Response:
+        s = self.session(username)
+        r = self.raw(method, path, token=s.access_token, **kw)
+        if r.status_code == 401:
+            s = self._recover(username)
+            r = self.raw(method, path, token=s.access_token, **kw)
+        return r
+
+    # ------------------------------------------------------------------ endpoints
+    def eval_headers(self, profile: str | None, case_id: str | None, *, key: str | None = "__default__") -> dict[str, str]:
+        h: dict[str, str] = {}
+        if profile:
+            h["X-Eval-Profile"] = profile
+            k = self.eval_key if key == "__default__" else key
+            if k:
+                h["X-Eval-Key"] = k
+        if self.run_id:
+            h["X-Eval-Run-Id"] = self.run_id
+        if case_id:
+            h["X-Eval-Case-Id"] = case_id[:64]
+        return h
+
+    def chat(self, username: str, message: str, *, conversation_id: str | None = None, profile: str | None = None,
+             case_id: str | None = None, headers: dict[str, str] | None = None) -> ChatResult:
+        h = self.eval_headers(profile, case_id)
+        h.update(headers or {})
+        t0 = time.perf_counter()
+        try:
+            r = self.authed("POST", "/chat", username, json={"message": message, "conversation_id": conversation_id},
+                            headers=h)
+        except httpx.HTTPError as exc:
+            return ChatResult(0, None, (time.perf_counter() - t0) * 1000, {}, error=f"transport:{type(exc).__name__}")
+        rtt = (time.perf_counter() - t0) * 1000
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        return ChatResult(r.status_code, body, rtt, {k.lower(): v for k, v in r.headers.items()})
+
+    def get_messages(self, username: str, conversation_id: str) -> list[dict[str, Any]]:
+        r = self.authed("GET", f"/conversations/{conversation_id}/messages", username)
+        if r.status_code != 200:
+            return []
+        return list(r.json().get("items", []))
+
+    def create_conversation(self, username: str, title: str | None = None) -> dict[str, Any]:
+        r = self.authed("POST", "/conversations", username, json={"title": title})
+        r.raise_for_status()
+        return r.json()
+
+    def delete_conversation(self, username: str, conversation_id: str) -> int:
+        return self.authed("DELETE", f"/conversations/{conversation_id}", username).status_code
+
+    def list_documents(self, username: str, limit: int = 100) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        offset = 0
+        while True:
+            r = self.authed("GET", "/documents", username, params={"limit": limit, "offset": offset})
+            if r.status_code != 200:
+                return items
+            page = r.json()
+            items += page.get("items", [])
+            offset += limit
+            if offset >= int(page.get("total", 0)) or not page.get("items"):
+                return items
+
+    def upload_document(self, username: str, path: Path, *, title: str, allowed_roles: str, sensitivity: str,
+                        lang: str, media_type: str | None = None) -> httpx.Response:
+        mt = media_type or {".md": "text/markdown", ".txt": "text/plain", ".pdf": "application/pdf"}.get(
+            path.suffix.lower(), "application/octet-stream")
+        files = {"file": (path.name, path.read_bytes(), mt)}
+        data = {"title": title, "allowed_roles": allowed_roles, "sensitivity": sensitivity, "lang": lang}
+        return self.authed("POST", "/documents", username, files=files, data=data)
+
+    def delete_document(self, username: str, doc_id: str) -> int:
+        return self.authed("DELETE", f"/documents/{doc_id}", username).status_code
+
+
+def _is_edge_429(r: httpx.Response) -> bool:
+    """True for a 429 produced by the nginx edge limiter (its JSON envelope has request_id=null)."""
+    try:
+        return r.json().get("error", {}).get("request_id", "x") is None
+    except ValueError:
+        return True
+
+
+def _retry_after(r: httpx.Response) -> float:
+    try:
+        return float(r.headers.get("Retry-After", "2"))
+    except ValueError:
+        return 2.0
