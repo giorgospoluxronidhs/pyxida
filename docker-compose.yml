@@ -1,0 +1,180 @@
+# Pyxida (secure RAG assistant) — full stack
+#
+#   ./scripts/gen-secrets.sh        # once: creates .env with strong random secrets
+#   docker compose up -d --build    # build + start (first start seeds users and the knowledge base)
+#   open http://localhost:8080
+#
+# Topology (DESIGN.md §1.4): only nginx publishes a port (127.0.0.1:8080).
+# Postgres / Redis / Qdrant live on the internal "data" network: no host ports, no egress.
+# The backend sits on both networks and reaches api.openai.com through "edge".
+
+name: pyxida
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:16.16-alpine
+    # The entrypoint chowns the data dir and drops privileges to "postgres".
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-secretariat}
+      POSTGRES_USER: ${POSTGRES_USER:-secretariat}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    read_only: true
+    tmpfs: [/tmp, /var/run/postgresql]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  redis:
+    <<: *hardening
+    image: redis:8.12.2-alpine
+    user: "999:1000"   # the image's redis user; the sh -c override would otherwise skip the entrypoint's privilege drop
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDISCLI_AUTH\" --appendonly yes --save '' --protected-mode yes"]
+    volumes:
+      - redisdata:/data
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  qdrant:
+    <<: *hardening
+    image: qdrant/qdrant:v1.16.3-unprivileged
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
+      QDRANT__SERVICE__READ_ONLY_API_KEY: ${QDRANT_READ_ONLY_API_KEY:?set QDRANT_READ_ONLY_API_KEY in .env}
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrantdata:/qdrant/storage
+      - qdrantsnap:/qdrant/snapshots
+    # Not read_only: Qdrant writes .qdrant-initialized into its workdir (DESIGN.md risk 21).
+    networks: [data]
+    healthcheck:
+      # The image has no curl/wget: speak HTTP over bash's /dev/tcp. /readyz is exempt from the API key.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200' <&3"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  backend:
+    <<: *hardening
+    build: ./backend
+    image: pyxida-backend:local
+    user: "10001:10001"
+    environment:
+      # ── wiring (derived) ──────────────────────────────────────────────────
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-secretariat}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-secretariat}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY}
+      QDRANT_READ_ONLY_API_KEY: ${QDRANT_READ_ONLY_API_KEY}
+      FORWARDED_ALLOW_IPS: 172.30.10.0/24
+      KB_DIR: /app/knowledge_base
+      # ── secrets ───────────────────────────────────────────────────────────
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:?set AUDIT_HMAC_KEY in .env}
+      MESSAGE_ENCRYPTION_KEYS: ${MESSAGE_ENCRYPTION_KEYS:?set MESSAGE_ENCRYPTION_KEYS in .env}
+      MESSAGE_ENCRYPTION_ACTIVE_KEY_ID: ${MESSAGE_ENCRYPTION_ACTIVE_KEY_ID:-k1}
+      CANARY_TOKEN: ${CANARY_TOKEN:?set CANARY_TOKEN in .env}
+      # ── app ───────────────────────────────────────────────────────────────
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      EXPOSE_API_DOCS: ${EXPOSE_API_DOCS:-false}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      TELEMETRY_DETAIL: ${TELEMETRY_DETAIL:-full}
+      DEFAULT_SECURITY_PROFILE: ${DEFAULT_SECURITY_PROFILE:-full}
+      # ── demo accounts ─────────────────────────────────────────────────────
+      DEMO_MODE: ${DEMO_MODE:-true}
+      SEED_DEMO_USERS: ${SEED_DEMO_USERS:-true}
+      DEMO_STUDENT_PASSWORD: ${DEMO_STUDENT_PASSWORD:-}
+      DEMO_STAFF_PASSWORD: ${DEMO_STAFF_PASSWORD:-}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-}
+      # ── evaluation mode (off unless you are running the eval suite) ───────
+      EVAL_MODE_ENABLED: ${EVAL_MODE_ENABLED:-false}
+      EVAL_MODE_KEY: ${EVAL_MODE_KEY:-}
+      # ── tunables (defaults live in backend/app/core/config.py) ────────────
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-4o-mini}
+      OPENAI_GUARD_MODEL: ${OPENAI_GUARD_MODEL:-gpt-4o-mini}
+      RATE_LIMIT_CHAT_PER_MINUTE: ${RATE_LIMIT_CHAT_PER_MINUTE:-20}
+      RATE_LIMIT_CHAT_PER_DAY: ${RATE_LIMIT_CHAT_PER_DAY:-500}
+      RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.30}
+      GUARD_MODERATION_ENABLED: ${GUARD_MODERATION_ENABLED:-true}
+      GUARD_LLM_CLASSIFIER_ENABLED: ${GUARD_LLM_CLASSIFIER_ENABLED:-true}
+      GUARD_TONE_JUDGE_ENABLED: ${GUARD_TONE_JUDGE_ENABLED:-true}
+      GUARD_GROUNDING_MODE: ${GUARD_GROUNDING_MODE:-flag}
+      PROMPT_DATAMARKING: ${PROMPT_DATAMARKING:-true}
+      PII_NER_ENABLED: ${PII_NER_ENABLED:-true}
+      PII_REDACT_PERSON_INPUT: ${PII_REDACT_PERSON_INPUT:-true}
+    volumes:
+      - ./knowledge_base:/app/knowledge_base:ro
+    read_only: true
+    tmpfs: ["/tmp:size=128m"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      qdrant: { condition: service_healthy }
+    networks: [edge, data]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready',timeout=3).status==200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+
+  frontend:
+    <<: *hardening
+    build: ./frontend
+    image: pyxida-frontend:local
+    ports: ["127.0.0.1:${HOST_PORT:-8080}:8080"]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      backend: { condition: service_healthy }
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+networks:
+  edge:
+    driver: bridge
+    ipam:
+      config: [{ subnet: 172.30.10.0/24 }]
+  data:
+    driver: bridge
+    internal: true
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+  qdrantdata: {}
+  qdrantsnap: {}
