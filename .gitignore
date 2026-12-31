@@ -1,0 +1,37 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+openai.txt
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+*.log
+
+# Evaluation outputs: only the reference run used in the thesis (Chapter 5, README) is kept
+eval/results/*
+!eval/results/.gitkeep
+!eval/results/20261211T081007Z/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Local backups (contain secrets and personal data)
+backups/
